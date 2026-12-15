@@ -43,6 +43,8 @@ const el = {
 	in4: document.getElementById('in4'),
 	in6: document.getElementById('in6'),
 	chips: document.getElementById('chips'),
+	scopeSeg: document.getElementById('scopeSeg'),
+	hintScope: document.getElementById('hintScope'),
 	swTcp: document.getElementById('swTcp'),
 	swBlock6: document.getElementById('swBlock6'),
 	swAuto: document.getElementById('swAuto'),
@@ -188,28 +190,30 @@ function renderStatus(st) {
 	const en = st.ENABLED === '1';
 	const want = st.WANT === '1';
 	const has4 = !!st.IPV4;
+	const has6 = !!st.IPV6;
+	const hasAny = has4 || has6;
 
 	let kind, title, sub;
 	if (en) {
 		kind = 'ok';
 		title = 'DNS 已接管';
 		/* sub 里的目标是**实测**反查出来的，不是配置里抄的 */
-		sub = st.ACTIVE4 || st.IPV4;
-		if (st.IPV6 && st.ACTIVE6) sub += ' / ' + st.ACTIVE6;
-	} else if (want && has4) {
+		sub = [st.ACTIVE4, st.ACTIVE6].filter(Boolean).join(' / ')
+			|| [st.IPV4, st.IPV6].filter(Boolean).join(' / ');
+	} else if (want && hasAny) {
 		/* 配置说要接管、实际没有 —— 这是最需要说清楚的一种状态：
 		   用户点了保存没错，但规则没挂上，DNS 走的还是系统默认。 */
 		kind = 'warn';
 		title = '已保存，但未生效';
 		sub = '规则没有挂上，DNS 仍走系统默认';
-	} else if (has4) {
+	} else if (hasAny) {
 		kind = 'off';
 		title = '未接管';
 		sub = '填好地址后点「应用并生效」';
 	} else {
 		kind = 'off';
 		title = '未设置 DNS';
-		sub = '在上方填入一个 IPv4 地址';
+		sub = st.IP6NAT === '1' ? '在上方填入 IPv4 或 IPv6 地址' : '在上方填入一个 IPv4 地址';
 	}
 
 	el.statusCard.className = 'status-card is-' + kind;
@@ -217,14 +221,27 @@ function renderStatus(st) {
 	el.statusSub.textContent = sub;
 	el.statusIcon.innerHTML = kind === 'ok' ? ICON_OK : kind === 'warn' ? ICON_WARN : ICON_OFF;
 
-	return { en, want, has4 };
+	return { en, want, has4, has6 };
 }
 
 /* ── 表单 ─────────────────────────────────────────────────────── */
 
 /* 上一次从设备读回来的值。用来判断"输入框里是不是有没保存的改动" ——
    这个判断放在 JS 里做，脚本不需要知道页面的状态。 */
-let saved = { ipv4: '', ipv6: '', tcp: 1, block6: 1, autostart: 1 };
+let saved = { ipv4: '', ipv6: '', scope: 'wifi', tcp: 1, block6: 1, autostart: 1 };
+let ip6NatSupported = false;
+
+function currentScope() {
+	const active = el.scopeSeg.querySelector('.seg-item[aria-pressed="true"]');
+	return active ? active.dataset.scope : 'wifi';
+}
+
+function setScopeUI(scope) {
+	const val = scope === 'all' ? 'all' : 'wifi';
+	for (const b of el.scopeSeg.querySelectorAll('[data-scope]')) {
+		b.setAttribute('aria-pressed', String(b.dataset.scope === val));
+	}
+}
 
 /* 「用户动过哪些字段」要**按字段**记，不能用一个全局的 dirty 布尔。
  *
@@ -240,10 +257,31 @@ function markDirty(...fields) {
 	updateFoot();
 }
 
+function updateHints() {
+	const scope = currentScope();
+	const block6 = el.swBlock6.checked;
+
+	if (scope === 'all' && block6) {
+		el.hintScope.textContent =
+			'已选全部网络且开启「屏蔽 IPv6 DNS」：可能影响纯 IPv6 / 464XLAT 移动数据的 DNS 解析。';
+		el.hintBlock6.textContent =
+			'当前生效范围为全部网络：拦截 IPv6 53 查询可能影响纯 IPv6 / 464XLAT 移动数据。';
+	} else {
+		el.hintScope.textContent = scope === 'all'
+			? '作用于 Wi-Fi、移动数据等全部网络；VPN 接口（tun/wg/ppp）默认豁免。'
+			: '仅接管 Wi-Fi（wlan+），移动数据与 VPN 保持系统默认。';
+		el.hintBlock6.textContent = ip6NatSupported
+			? '本内核支持 IPv6 NAT，改向可达时无需屏蔽'
+			: '本内核无 IPv6 NAT，靠拒绝/丢弃逼回落 IPv4（建议开启）';
+	}
+}
+
 function fillForm(st) {
+	ip6NatSupported = st.IP6NAT === '1';
 	saved = {
 		ipv4: st.IPV4 || '',
 		ipv6: st.IPV6 || '',
+		scope: st.SCOPE === 'all' ? 'all' : 'wifi',
 		tcp: st.TCP === '1' ? 1 : 0,
 		block6: st.BLOCK6 === '1' ? 1 : 0,
 		autostart: st.AUTOSTART === '1' ? 1 : 0,
@@ -253,6 +291,7 @@ function fillForm(st) {
 	   内容一起冲掉 —— 那是最让人恼火的一种"智能"。 */
 	if (!dirtyFields.has('ipv4')) el.in4.value = saved.ipv4;
 	if (!dirtyFields.has('ipv6')) el.in6.value = saved.ipv6;
+	if (!dirtyFields.has('scope')) setScopeUI(saved.scope);
 	if (!dirtyFields.has('tcp')) el.swTcp.checked = saved.tcp === 1;
 	if (!dirtyFields.has('block6')) el.swBlock6.checked = saved.block6 === 1;
 	if (!dirtyFields.has('autostart')) el.swAuto.checked = saved.autostart === 1;
@@ -261,19 +300,16 @@ function fillForm(st) {
 
 	/* 脏标记清掉之后必须重算一次脚注。少了这一句，点完「应用并生效」、
 	   状态卡已经变绿了，脚注却还挂着"有改动尚未应用" —— 页面自己打自己脸。 */
+	updateHints();
 	updateFoot();
 
-	/* 本内核没有 ip6tables nat 表时，把话说在开关旁边 —— 用户填了 IPv6 DNS
-	   却发现没生效，在这里就能看到原因。 */
-	if (st.IP6NAT === '0') {
-		el.hintBlock6.textContent = '本内核无 IPv6 NAT，靠丢弃逼回落 IPv4（建议开启）';
-	} else {
-		el.hintBlock6.textContent = '本内核支持 IPv6 NAT，改向可达时无需屏蔽';
-	}
-
 	el.sRules.textContent = st.RULES || '0';
-	el.sActive.textContent = st.ACTIVE4 || '—';
-	el.sNat6.textContent = st.IP6NAT === '1' ? '支持' : '不支持（已屏蔽回落）';
+	el.sActive.textContent = [st.ACTIVE4, st.ACTIVE6].filter(Boolean).join(' / ') || '—';
+	if (ip6NatSupported) {
+		el.sNat6.textContent = st.ACTIVE6 ? ('支持（' + st.ACTIVE6 + '）') : '支持';
+	} else {
+		el.sNat6.textContent = st.BLOCK6 === '1' ? '不支持（已屏蔽回落）' : '不支持（未屏蔽）';
+	}
 	if (st.VER) el.sVersion.textContent = st.VER;
 }
 
@@ -290,12 +326,22 @@ function switchVisual() {
 function updateFoot() {
 	const v4 = el.in4.value.trim();
 	const v6 = el.in6.value.trim();
-	const cur = { ipv4: v4, ipv6: v6, tcp: el.swTcp.checked ? 1 : 0,
-		block6: el.swBlock6.checked ? 1 : 0, autostart: el.swAuto.checked ? 1 : 0 };
+	const cur = {
+		ipv4: v4,
+		ipv6: v6,
+		scope: currentScope(),
+		tcp: el.swTcp.checked ? 1 : 0,
+		block6: el.swBlock6.checked ? 1 : 0,
+		autostart: el.swAuto.checked ? 1 : 0,
+	};
 	const changed = Object.keys(cur).some(k => cur[k] !== saved[k]);
 
-	if (!v4) {
-		el.footnote.textContent = 'IPv4 地址是必填的；IPv6 可以留空。';
+	if (!v4 && !v6) {
+		el.footnote.textContent = ip6NatSupported
+			? '请至少填写一个 IPv4 或 IPv6 DNS 地址。'
+			: 'IPv4 地址是必填的；IPv6 可以留空。';
+	} else if (!v4 && v6 && !ip6NatSupported) {
+		el.footnote.textContent = '本内核不支持 IPv6 NAT，仅填 IPv6 无法接管，请同时填写 IPv4。';
 	} else if (changed) {
 		el.footnote.textContent = '有改动尚未应用。点「应用并生效」立刻生效，不需要重启。';
 	} else {
@@ -356,9 +402,15 @@ async function reload(quiet) {
 async function applyChanges() {
 	const v4 = el.in4.value.trim();
 	const v6 = el.in6.value.trim();
+	const scope = currentScope();
 
-	if (!v4) {
-		showError('请填写 IPv4 DNS 地址。');
+	if (!v4 && !v6) {
+		showError(ip6NatSupported ? '请至少填写一个 IPv4 或 IPv6 DNS 地址。' : '请填写 IPv4 DNS 地址。');
+		el.in4.focus();
+		return;
+	}
+	if (!v4 && v6 && !ip6NatSupported) {
+		showError('本内核不支持 IPv6 NAT，仅填 IPv6 无法接管，请同时填写 IPv4 DNS 地址。');
 		el.in4.focus();
 		return;
 	}
@@ -373,6 +425,7 @@ async function applyChanges() {
 		   并且脚本在挂规则失败时会把规则回滚干净，不会留下半套规则。 */
 		const args = 'use ipv4=' + v4
 			+ ' ipv6=' + v6
+			+ ' scope=' + scope
 			+ ' tcp=' + (el.swTcp.checked ? 1 : 0)
 			+ ' block6=' + (el.swBlock6.checked ? 1 : 0)
 			+ ' autostart=' + (el.swAuto.checked ? 1 : 0);
@@ -382,7 +435,8 @@ async function applyChanges() {
 		/* 退出码 0 只说明脚本没报错。真正要不要报"成功"，看的是规则有没有
 		   真的挂上（st.ENABLED）——「保存了」和「生效了」是两件事。 */
 		if (st && st.ENABLED === '1') {
-			toast('已生效：DNS 查询改走 ' + (st.ACTIVE4 || v4));
+			const target = [st.ACTIVE4, st.ACTIVE6].filter(Boolean).join(' / ') || v4 || v6;
+			toast('已生效：DNS 查询改走 ' + target);
 		} else {
 			toast('已保存，但规则未生效');
 			showError('配置已保存，但规则没有挂上。DNS 仍走系统默认，可点「关闭并清除」退回。');
@@ -432,9 +486,18 @@ for (const [input, field] of [[el.swTcp, 'tcp'], [el.swBlock6, 'block6'], [el.sw
 	SWITCHES.push({ input });
 	input.addEventListener('change', () => {
 		switchVisual();
+		updateHints();
 		markDirty(field);
 	});
 }
+
+el.scopeSeg.addEventListener('click', e => {
+	const b = e.target.closest('[data-scope]');
+	if (!b) return;
+	setScopeUI(b.dataset.scope);
+	updateHints();
+	markDirty('scope');
+});
 
 /* 「常用」胶囊：点一下把两个框都填好（没带 IPv6 的就只填 IPv4） */
 el.chips.addEventListener('click', e => {
@@ -445,8 +508,9 @@ el.chips.addEventListener('click', e => {
 	markDirty('ipv4', 'ipv6');
 });
 
-/* 初始就同步一次开关外观，别等第一次 reload 才画对 */
+/* 初始就同步一次开关外观与提示，别等第一次 reload 才画对 */
 switchVisual();
+updateHints();
 
 if (!hasBridge()) {
 	showError('未检测到 KernelSU 的 WebUI 环境。请在 KernelSU 管理器里打开本页面，'

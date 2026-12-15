@@ -778,6 +778,12 @@ body {
 	color: var(--accent-fg);
 }
 
+/* 主页面 .block 中的分段控件坐在 --bg 上（浅色 #f5f5f5 / 深色 #000000），
+   与 .sheet 坐在 --surface 上不同，Miuix 需微调轨道底色才能与背景拉开层次。 */
+:root[data-skin="miuix"][data-theme="light"] .block .seg { background: var(--line); }
+:root[data-skin="miuix"][data-theme="dark"] .block .seg { background: var(--surface); }
+.block .field-hint { color: var(--text-2); }
+
 .sheet-list {
 	margin-top: 4px;
 	border-radius: var(--r-sunk);

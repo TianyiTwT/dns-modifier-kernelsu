@@ -21,18 +21,22 @@ Android 10 起，系统没有设置解析器的公开接口，常见路径均不
 模块改写的是包的流向：在 `nat/OUTPUT` 上把目的端口 53 的流量重定向到指定地址。
 
 ```sh
-iptables -t nat -N DNSMOD
-iptables -t nat -A DNSMOD -d 127.0.0.0/8 -j RETURN
-iptables -t nat -A DNSMOD -p udp --dport 53 -j DNAT --to-destination <ipv4>:53
-iptables -t nat -A DNSMOD -p tcp --dport 53 -j DNAT --to-destination <ipv4>:53
-iptables -t nat -A OUTPUT -j DNSMOD
+iptables -w 5 -t nat -N DNSMOD
+iptables -w 5 -t nat -A DNSMOD -d 127.0.0.0/8 -j RETURN
+iptables -w 5 -t nat -A DNSMOD ! -o wlan+ -j RETURN   # scope=wifi；scope=all 时改为放行 tun+/wg+/ppp+
+iptables -w 5 -t nat -A DNSMOD -p udp --dport 53 -j DNAT --to-destination <ipv4>:53
+iptables -w 5 -t nat -A DNSMOD -p tcp --dport 53 -j DNAT --to-destination <ipv4>:53
+iptables -w 5 -t nat -A OUTPUT -j DNSMOD
 ```
 
 使用 DNAT 而非 REDIRECT：DNAT 直接改写目的地，应答由目标服务器返回，本机不需要
 任何进程监听；REDIRECT 的终点是本机端口，必须额外运行 dnsmasq 或 dnscrypt-proxy。
 
 规则挂在 `OUTPUT` 上，只作用于本机发出的查询，不影响 adb、WebUI、热点转发与
-其它容器。链内第一条为回环豁免，避免把本机自身的查询卷入。
+其它容器。链首部统一放行回环地址（IPv4 `127.0.0.0/8`，IPv6 `-o lo` 与 `::1/128`）
+并按 `scope` 豁免非目标接口或 VPN 接口（`tun+` / `wg+` / `ppp+`）。当内核无
+`ip6tables` `nat` 表且已配置 IPv4 DNS 时，`block6` 会在 `ip6tables` `filter`
+链优先通过 `REJECT`（不支持则降级 `DROP`）引导解析器回落至 IPv4。
 
 ## 环境要求
 
@@ -54,7 +58,8 @@ adb shell su -c 'ksud module install /data/local/tmp/dns-modifier-v0.1.0.zip'
 
 ## 使用
 
-打开模块的 WebUI，填入 IPv4 DNS，IPv6 可留空，点「应用并生效」。页面提供阿里、
+打开模块的 WebUI，填入 IPv4 DNS（内核支持 `ip6tables` `nat` 表时也可仅填 IPv6），
+选择生效范围（`仅 Wi-Fi` 或 `全部网络`），点「应用并生效」。页面提供阿里、
 腾讯、114、Cloudflare 的快捷填充。
 
 系统的「设置 → 网络和互联网 → 私人 DNS」需要关闭：DoT 走 853 端口，本模块管不到。
@@ -64,10 +69,11 @@ adb shell su -c 'ksud module install /data/local/tmp/dns-modifier-v0.1.0.zip'
 配置文件位于 `/data/adb/dns-modifier/config.conf`，权限 0600。
 
 ```ini
-ipv4=223.5.5.5    # DNS 地址，必填
+ipv4=223.5.5.5    # IPv4 DNS（仅填 IPv6 且内核支持 IPv6 NAT 时可留空）
 ipv6=             # 可留空
 tcp=1             # 是否同时接管 TCP 53
-block6=1          # 丢弃 IPv6 DNS，迫使解析器回落 IPv4
+block6=1          # 丢弃/拒绝 IPv6 DNS，迫使解析器回落 IPv4（仅在配置了 IPv4 时启用）
+scope=wifi        # 生效范围：wifi（仅 Wi-Fi）| all（全部网络，豁免 tun/wg/ppp）
 autostart=1       # 开机自动应用
 enable=1          # 0 = 已关闭
 ```
@@ -77,12 +83,12 @@ enable=1          # 0 = 已关闭
 ```sh
 S=/data/adb/modules/dns-modifier/scripts/dns-apply.sh
 
-sh $S status                # 输出 key=value 状态
-sh $S use ipv4=1.1.1.1      # 校验 + 保存 + 立即生效
-sh $S save ipv4=1.1.1.1     # 只校验并保存，不改动现有规则
-sh $S apply                 # 按当前配置重新挂规则
-sh $S off                   # 摘掉规则，保留配置
-sh $S disable               # 摘掉规则并取消开机自启
+sh $S status                       # 输出 key=value 状态
+sh $S use ipv4=1.1.1.1 scope=wifi  # 校验 + 保存 + 立即生效
+sh $S save ipv4=1.1.1.1            # 只校验并保存，不改动现有规则
+sh $S apply                        # 按当前配置重新挂规则
+sh $S off                          # 摘掉规则，保留配置
+sh $S disable                      # 摘掉规则并取消开机自启
 ```
 
 模块卡片的「操作」按钮输出 `status` 的可读版本。

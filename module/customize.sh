@@ -47,6 +47,7 @@ ipv4=
 ipv6=
 tcp=1
 block6=1
+scope=wifi
 autostart=1
 enable=0
 EOF
